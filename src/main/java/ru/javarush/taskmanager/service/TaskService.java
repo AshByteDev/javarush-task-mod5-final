@@ -1,5 +1,7 @@
 package ru.javarush.taskmanager.service;
 
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
@@ -31,10 +33,22 @@ public class TaskService {
 
     private final TaskRepository taskRepository;
     private final UserRepository userRepository;
+    private final Counter tasksCreatedCounter;
+    private final Counter tasksCompletedCounter;
 
-    public TaskService(TaskRepository taskRepository, UserRepository userRepository) {
+    public TaskService(
+            TaskRepository taskRepository,
+            UserRepository userRepository,
+            MeterRegistry meterRegistry
+    ) {
         this.taskRepository = taskRepository;
         this.userRepository = userRepository;
+        this.tasksCreatedCounter = Counter.builder("tasks.created")
+                .description("Количество созданных задач")
+                .register(meterRegistry);
+        this.tasksCompletedCounter = Counter.builder("tasks.completed")
+                .description("Количество завершённых задач")
+                .register(meterRegistry);
     }
 
     @Transactional
@@ -50,6 +64,10 @@ public class TaskService {
                 currentUser
         );
         Task saved = taskRepository.save(task);
+        tasksCreatedCounter.increment();
+        if (saved.getStatus() == TaskStatus.DONE) {
+            tasksCompletedCounter.increment();
+        }
         log.info("Создана задача id={} пользователем {}", saved.getId(), username);
         return TaskResponse.from(saved);
     }
@@ -83,12 +101,16 @@ public class TaskService {
         Task task = findTaskOrThrow(id);
         checkAccess(task, currentUser);
 
+        TaskStatus previousStatus = task.getStatus();
         task.setTitle(request.title());
         task.setDescription(request.description());
         task.setDeadline(request.deadline());
         task.setStatus(request.status());
 
         Task updated = taskRepository.save(task);
+        if (previousStatus != TaskStatus.DONE && updated.getStatus() == TaskStatus.DONE) {
+            tasksCompletedCounter.increment();
+        }
         log.info("Обновлена задача id={} пользователем {}", updated.getId(), username);
         return TaskResponse.from(updated);
     }
@@ -99,8 +121,12 @@ public class TaskService {
         Task task = findTaskOrThrow(id);
         checkAccess(task, currentUser);
 
+        TaskStatus previousStatus = task.getStatus();
         task.setStatus(request.status());
         Task updated = taskRepository.save(task);
+        if (previousStatus != TaskStatus.DONE && updated.getStatus() == TaskStatus.DONE) {
+            tasksCompletedCounter.increment();
+        }
         log.info("Изменён статус задачи id={} на {} пользователем {}", updated.getId(), updated.getStatus(), username);
         return TaskResponse.from(updated);
     }
